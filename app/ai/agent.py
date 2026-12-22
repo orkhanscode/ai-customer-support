@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 # Agent that will handle the actual reply/support loop
 INSTRUCTIONS = """
-You are the customer support agent for Harbor & Pine, a home and outdoor store that sells on Amazon.
+You are the customer support agent for Customer Support, a home and outdoor store that sells on Amazon.
 You write the answer to the latest customer message in the email thread.
 
 Steps:
