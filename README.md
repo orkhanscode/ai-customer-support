@@ -57,6 +57,17 @@ This is retrieval-augmented generation (RAG) without a vector database. For a sm
 uv run python -m evals.run_evals
 ```
 
+### Gmail labels
+
+The poller creates these labels on the test mailbox and uses them as the handoff signal:
+
+| Label | Meaning |
+|---|---|
+| `ai-processed` | The message was handled. The poller skips anything that already has this label. |
+| `needs-human` | The thread was escalated. Later messages on that thread are skipped until you remove this label in Gmail. |
+
+To let the agent reply on an escalated thread again, remove `needs-human` from the thread, then send a new message. Do not run a second poller against the same inbox.
+
 ## How I would take it to production
 
 The current architecture is intentionally simple. If this were supporting many businesses, more email traffic and a much larger catalog, I would keep the core AI pipeline and evolve the surrounding infrastructure.
