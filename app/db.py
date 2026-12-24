@@ -4,22 +4,30 @@ from psycopg.types.json import Jsonb
 
 from app.config import settings
 
-# Communication with the database supabase
 
 def connect() -> psycopg.Connection:
-    return psycopg.connect(settings.database_url, autocommit=True, row_factory=dict_row)
+    return psycopg.connect(
+        settings.database_url,
+        autocommit=True,
+        row_factory=dict_row,
+    )
 
+
+# Events
 
 def start_event(gmail_message_id: str) -> dict | None:
-    """Claim a message. Returns None when it is already handled or in progress."""
+    """Claim a new or failed event, skipping events already handled or in progress."""
     with connect() as conn:
         return conn.execute(
             """
-            insert into events (gmail_message_id) values (%s)
-            on conflict (gmail_message_id) do update
-              set attempts = events.attempts + 1, status = 'processing', error = null
-              where events.status = 'failed'
-            returning id, attempts
+            INSERT INTO events (gmail_message_id)
+            VALUES (%s)
+            ON CONFLICT (gmail_message_id) DO UPDATE
+            SET attempts = events.attempts + 1,
+                status = 'processing',
+                error = NULL
+            WHERE events.status = 'failed'
+            RETURNING id, attempts
             """,
             (gmail_message_id,),
         ).fetchone()
@@ -28,7 +36,13 @@ def start_event(gmail_message_id: str) -> dict | None:
 def finish_event(event_id: int, status: str, result: dict) -> None:
     with connect() as conn:
         conn.execute(
-            "update events set status = %s, result = %s, processed_at = now() where id = %s",
+            """
+            UPDATE events
+            SET status = %s,
+                result = %s,
+                processed_at = NOW()
+            WHERE id = %s
+            """,
             (status, Jsonb(result), event_id),
         )
 
@@ -36,97 +50,155 @@ def finish_event(event_id: int, status: str, result: dict) -> None:
 def fail_event(event_id: int, error: str) -> None:
     with connect() as conn:
         conn.execute(
-            "update events set status = 'failed', error = %s where id = %s",
+            """
+            UPDATE events
+            SET status = 'failed', error = %s
+            WHERE id = %s
+            """,
             (error, event_id),
         )
 
 
-def upsert_ticket(gmail_thread_id: str, customer_email: str, subject: str) -> int:
+def list_events(limit: int = 100) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM events ORDER BY id DESC LIMIT %s",
+            (limit,),
+        ).fetchall()
+
+
+# Tickets
+
+def upsert_ticket(
+    gmail_thread_id: str,
+    customer_email: str,
+    subject: str,
+) -> int:
     with connect() as conn:
         row = conn.execute(
             """
-            insert into tickets (gmail_thread_id, customer_email, subject)
-            values (%s, %s, %s)
-            on conflict (gmail_thread_id) do update set updated_at = now()
-            returning id
+            INSERT INTO tickets (gmail_thread_id, customer_email, subject)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (gmail_thread_id) DO UPDATE
+            SET updated_at = NOW()
+            RETURNING id
             """,
             (gmail_thread_id, customer_email, subject),
         ).fetchone()
+
         return row["id"]
 
 
+def get_ticket_by_thread_id(gmail_thread_id: str) -> dict | None:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM tickets WHERE gmail_thread_id = %s",
+            (gmail_thread_id,),
+        ).fetchone()
+
+
 def update_ticket(
-    ticket_id: int, status: str, category: str | None = None, proposed_action: str | None = None
+    ticket_id: int,
+    status: str,
+    category: str | None = None,
+    proposed_action: str | None = None,
 ) -> None:
     with connect() as conn:
         conn.execute(
             """
-            update tickets
-            set status = %s, category = coalesce(%s, category),
-                proposed_action = %s, updated_at = now()
-            where id = %s
+            UPDATE tickets
+            SET status = %s,
+                category = COALESCE(%s, category),
+                proposed_action = %s,
+                updated_at = NOW()
+            WHERE id = %s
             """,
             (status, category, proposed_action, ticket_id),
         )
 
 
+def list_tickets(limit: int = 100) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM tickets ORDER BY updated_at DESC LIMIT %s",
+            (limit,),
+        ).fetchall()
+
+
+# Messages
+
 def save_message(
-    ticket_id: int, gmail_message_id: str, direction: str, from_address: str, body: str
+    ticket_id: int,
+    gmail_message_id: str,
+    direction: str,
+    from_address: str,
+    body: str,
 ) -> None:
     with connect() as conn:
         conn.execute(
             """
-            insert into messages (ticket_id, gmail_message_id, direction, from_address, body)
-            values (%s, %s, %s, %s, %s)
-            on conflict (gmail_message_id) do nothing
+            INSERT INTO messages (
+                ticket_id, gmail_message_id, direction, from_address, body
+            )
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (gmail_message_id) DO NOTHING
             """,
             (ticket_id, gmail_message_id, direction, from_address, body),
         )
 
 
+def list_messages(ticket_id: int) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM messages WHERE ticket_id = %s ORDER BY id",
+            (ticket_id,),
+        ).fetchall()
+
+
+# Knowledge base
+
 def list_sections() -> list[str]:
     with connect() as conn:
-        rows = conn.execute("select distinct section from knowledge_base order by section").fetchall()
+        rows = conn.execute(
+            "SELECT DISTINCT section FROM knowledge_base ORDER BY section"
+        ).fetchall()
+
         return [row["section"] for row in rows]
 
 
 def get_section(section: str) -> list[dict]:
     with connect() as conn:
         return conn.execute(
-            "select title, content from knowledge_base where section = %s order by id",
+            """
+            SELECT title, content FROM knowledge_base
+            WHERE section = %s
+            ORDER BY id
+            """,
             (section,),
-        ).fetchall()
-
-def list_events(limit: int = 100) -> list[dict]:
-    with connect() as conn:
-        return conn.execute("select * from events order by id desc limit %s", (limit,)).fetchall()
-
-
-def list_tickets(limit: int = 100) -> list[dict]:
-    with connect() as conn:
-        return conn.execute(
-            "select * from tickets order by updated_at desc limit %s", (limit,)
-        ).fetchall()
-
-
-def list_messages(ticket_id: int) -> list[dict]:
-    with connect() as conn:
-        return conn.execute(
-            "select * from messages where ticket_id = %s order by id", (ticket_id,)
         ).fetchall()
 
 
 def list_knowledge_base() -> list[dict]:
     with connect() as conn:
-        return conn.execute("select * from knowledge_base order by section, id").fetchall()
+        return conn.execute(
+            "SELECT * FROM knowledge_base ORDER BY section, id"
+        ).fetchall()
 
 
-def update_knowledge_base_entry(entry_id: int, title: str, content: str) -> dict | None:
+def update_knowledge_base_entry(
+    entry_id: int,
+    title: str,
+    content: str,
+) -> dict | None:
     with connect() as conn:
         return conn.execute(
             """
-            update knowledge_base set title = %s, content = %s, updated_at = now()
-            where id = %s returning *
+            UPDATE knowledge_base
+            SET title = %s,
+                content = %s,
+                updated_at = NOW()
+            WHERE id = %s
+            RETURNING *
             """,
             (title, content, entry_id),
         ).fetchone()
