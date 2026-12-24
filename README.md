@@ -1,6 +1,6 @@
 # AI Customer Support Agent
 
-A customer support inbox powered by AI — it reads emails, looks up product policies, replies when it can help, and brings in a human when it cannot.
+An AI-powered customer support inbox using LLM orchestration, retrieval-augmented generation (RAG), structured outputs and deterministic decision rules to answer emails or escalate them to a human.
 
 **Python 3.13 · uv · FastAPI · Pydantic AI · Claude · PostgreSQL · React · Docker**
 
@@ -8,9 +8,17 @@ I built this project to explore what it takes to turn an LLM into a real applica
 
 > **The models propose. Python decides. Humans own sensitive actions.**
 
-## How the agent works
+## Admin dashboard
 
-The interesting part is not generating an email. It is deciding whether that email should be sent.
+![Customer Support Dashboard](docs/dashboard-preview.png)
+
+*Illustrative preview reconstructed from the React dashboard source using synthetic test data and a sample response; not a live application screenshot.*
+
+The dashboard provides three operational views: incoming events and retry status, support tickets with conversation history, and an editable knowledge base. An operator can also trigger inbox processing manually.
+
+## How the agent works — LLM orchestration
+
+The interesting part is not generating an email. It is deciding whether that email should be sent. A two-stage LLM pipeline uses a lightweight classifier (Claude Haiku) to route requests and a more capable support agent (Claude Sonnet) to retrieve policies and draft a response with Pydantic AI. Model IDs are configurable.
 
 ![Agent Architecture](docs/01-agent-architecture.png)
 
@@ -38,24 +46,75 @@ The agent is only one piece of the system. A background poller handles incoming 
 | Dashboard | React, TypeScript, Vite, Tailwind CSS, shadcn/ui. View events, inspect tickets, edit policies and trigger inbox processing. |
 | Deployment | Docker Compose runs separate API and poller services on a VPS. The admin UI is available through an SSH tunnel. |
 
-### Where the agent gets its answers
+## Retrieval-Augmented Generation (RAG)
 
-**Markdown → heading-based ingestion → PostgreSQL → retrieval tools → LLM context**
+The agent uses **section-based, tool-augmented retrieval** rather than embedding-based vector search.
 
-Six Markdown files hold the product and support policies. They are seeded into PostgreSQL, where the agent can retrieve sections through its tools. The admin dashboard can edit these policies without changing the Python code.
+Six Markdown files contain product documentation, support policies and business rules. Heading-based ingestion stores their content in PostgreSQL. During inference, the support LLM retrieves the information it needs using typed tools.
 
-This is retrieval-augmented generation (RAG) without a vector database. For a small, well-organized knowledge base, retrieving by topic is a sensible starting point.
+```mermaid
+flowchart LR
+    A["Markdown policies"] -->|Ingest by heading| B[("PostgreSQL")]
+    C["Classifier LLM"] -->|Topic| D["Support LLM"]
+    D -->|Tool call| E["list_sections / get_section"]
+    E -->|Query| B
+    B -->|Policy entries| E
+    E -->|Retrieved context| D
+    D -->|Structured output| F["Python decision gate"]
+```
 
-### How I check the behavior
+- **Tool calling:** `list_sections()` discovers available knowledge categories, while `get_section()` retrieves the corresponding policy entries.
+- **Context grounding:** The support agent is instructed to retrieve brand and escalation policies alongside the classifier-selected topic before drafting a reply.
+- **Structured outputs:** Pydantic validates the agent's response schema; output validators can request retries when a response is invalid.
+- **Human escalation:** If the retrieved knowledge is insufficient or the proposed action violates business rules, the decision gate routes the request to human support.
+- **Editable knowledge base:** The admin dashboard can update policies without changing Python code or redeploying the application.
 
-- Unique Gmail message IDs protect against duplicate claims; failed events have a bounded retry count.
-- Escalated threads remain with human support until the handoff label is removed.
-- Pydantic Evals tests reference emails for **classification accuracy** and **reply/escalate accuracy**, without sending actual replies.
-- Structured outputs and code rules reduce unsafe automation, but do not guarantee factual correctness or exactly-once email delivery.
+For a small, organized knowledge base, section retrieval is a sensible starting point. Hybrid search using BM25 and vector similarity is a proposed extension for a larger knowledge catalog, not part of the current implementation.
+
+## AI evaluation and regression testing
+
+The project uses **Pydantic Evals** to evaluate the AI decision pipeline against a curated dataset of **18 golden emails** covering product advice, missing parts, refunds, shipping, multilingual requests, unknown topics and prompt injection.
+
+Each email has two expected outputs — a knowledge base section and a reply/escalate decision — giving **36 checks per complete run**.
+
+| Evaluator | What it measures | Cases |
+|---|---|---:|
+| `SectionMatches` | Whether the predicted knowledge base section matches the reference category | 18 |
+| `ActionMatches` | Whether the final reply/escalate decision matches the expected action | 18 |
+
+### Evaluation dataset coverage
+
+```mermaid
+pie showData
+    title Expected decisions — 18 golden emails
+    "Automatic reply" : 8
+    "Human escalation" : 10
+```
+
+| Knowledge category | Cases | Coverage |
+|---|---:|---|
+| Paddle boards | 8 | ████████ |
+| Shelving | 4 | ████ |
+| Returns and warranty | 2 | ██ |
+| Shipping | 2 | ██ |
+| Other (unknown topics and prompt injection) | 2 | ██ |
+| **Total** | **18** | |
+
+The expected decision distribution is **8 automatic replies (44.4%)** and **10 human escalations (55.6%)**. These charts describe dataset composition and expected behavior, not measured accuracy or production outcomes.
+
+Run the full evaluation suite:
 
 ```bash
 uv run python -m evals.run_evals
 ```
+
+The evaluator runs the decision pipeline without sending Gmail replies. It measures classification and action agreement, but does not independently score factual grounding, response quality or retrieval accuracy.
+
+### Reliability and safeguards
+
+- Unique Gmail message IDs protect against duplicate claims; failed events have a bounded retry count.
+- Escalated threads remain with human support until the handoff label is removed.
+- Structured outputs and deterministic rules reduce unsafe automation, but do not guarantee factual correctness or exactly-once email delivery.
 
 ### Gmail labels
 
